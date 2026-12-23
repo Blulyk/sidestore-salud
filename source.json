@@ -14,7 +14,17 @@
       "localizedDescription": "SideStore con el permiso de Salud (HealthKit) para cuentas gratuitas, conexión por Tailscale y arreglos de inicio de sesión. Compilación no oficial: https://github.com/Blulyk/sidestore-salud",
       "iconURL": "https://sidestore.io/apps-v2.json/apps/sidestore/icon.png",
       "tintColor": "#A405FA",
-      "versions": []
+      "versions": [
+        {
+          "version": "0.7.103",
+          "date": "2026-12-23T03:34:57Z",
+          "localizedDescription": "SideStore 452e5f97 con Salud, Tailscale y arreglos de inicio de sesión.",
+          "downloadURL": "https://github.com/Blulyk/sidestore-salud/releases/download/v0.7.103/SideStore.ipa",
+          "size": 30752052,
+          "sha256": "0ee3791e4eec7c39b2b6a5c98dcef16eda254ea4ce3dd4d527867410d6aa375f",
+          "minOSVersion": "15.0"
+        }
+      ]
     }
   ],
   "news": []

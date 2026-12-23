@@ -1,1 +1,4 @@
-{}
+{
+  "upstream": "452e5f97796e8feae1725e7b15f4b1b0923c8a08",
+  "patches": "bd088ac4748d0ea5b6b7be2075454066a716b5f96219b07fb6457a35dbdca1e1"
+}
