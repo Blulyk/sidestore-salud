@@ -1,0 +1,35 @@
+diff --git a/AltStore/Core/Model/DatabaseManager/DatabaseManager.swift b/AltStore/Core/Model/DatabaseManager/DatabaseManager.swift
+index e5b1afe..d6e890a 100644
+--- a/AltStore/Core/Model/DatabaseManager/DatabaseManager.swift
++++ b/AltStore/Core/Model/DatabaseManager/DatabaseManager.swift
+@@ -219,6 +219,12 @@ public class DatabaseManager: @unchecked Sendable
+             {
+                 altStoreSource = source
+             }
++            else if let officialID = try? Source.sourceID(from: AppConstants.Sources.sideStoreOfficialSourceURL),
++                    let source = Source.first(satisfying: NSPredicate(format: "%K == %@", #keyPath(Source.identifier), officialID), in: context)
++            {
++                // Installed over the official SideStore: keep its source record (and the link to the installed app), only the URL changes.
++                altStoreSource = source
++            }
+             else
+             {
+                 altStoreSource = Source.makeAltStoreSource(in: context)
+diff --git a/SideStore/AppConstants.swift b/SideStore/AppConstants.swift
+index de03a9c..30543ce 100644
+--- a/SideStore/AppConstants.swift
++++ b/SideStore/AppConstants.swift
+@@ -36,9 +36,11 @@ public enum AppConstants {
+     }
+     
+     public enum Sources {
+-        public static let fetchTimeout: TimeInterval  = 3.0
++        public static let fetchTimeout: TimeInterval  = 15.0
+         public static let defaultSourcesURL           = URL(string: "https://sidestore.io/default-sources")!
+-        public static let sideStoreCommunitySourceURL = URL(string: "https://sidestore.io/apps-v2.json/")!
++        // This build updates itself from its own source: the official one would install SideStore without these changes.
++    public static let sideStoreCommunitySourceURL = URL(string: "https://raw.githubusercontent.com/Blulyk/sidestore-salud/main/source.json")!
++    public static let sideStoreOfficialSourceURL  = URL(string: "https://sidestore.io/apps-v2.json/")!
+         public static let sideStoreFallbackIconURL    = URL(string: "https://sidestore.io/apps-v2.json/apps/sidestore/icon.png")!
+         public static let sideStoreWebsite            = URL(string: "https://sidestore.io")!
+     }

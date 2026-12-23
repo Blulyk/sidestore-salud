@@ -1,0 +1,129 @@
+name: SideStore
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if nothing changed
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency: sidestore
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    outputs:
+      build: ${{ steps.c.outputs.build }}
+      upstream: ${{ steps.c.outputs.upstream }}
+      patches: ${{ steps.c.outputs.patches }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: c
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          # A new SideStore commit waits three days, so a broken one has time to be fixed.
+          new=$(gh api "repos/SideStore/SideStore/commits?sha=develop&per_page=1&until=$(date -u -d '3 days ago' +%FT%TZ)" --jq '.[0].sha')
+          old=$(jq -r '.upstream // ""' built.json)
+          # Never go back to an older one.
+          if [ -n "$old" ] && [ "$old" != "$new" ]; then
+            [ "$(gh api "repos/SideStore/SideStore/compare/$old...$new" --jq .status)" = ahead ] || new=$old
+          fi
+          patches=$(cat patches/*.patch | sha256sum | cut -d' ' -f1)
+          build=false
+          if [ "$FORCE" = true ] || [ "$new" != "$old" ] || [ "$patches" != "$(jq -r '.patches // ""' built.json)" ]; then build=true; fi
+          echo "upstream=$new patches=$patches build=$build" | tee -a /dev/stderr | tr ' ' '\n' >> "$GITHUB_OUTPUT"
+      - name: Keep the schedule alive
+        run: |
+          # GitHub stops scheduled workflows after 60 days without commits.
+          [ $(( $(date +%s) - $(git log -1 --format=%ct) )) -gt $((45*86400)) ] || exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit --allow-empty -m 'Sigue vigilando SideStore' && git push
+
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    runs-on: xcode-27
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with: { path: mine, persist-credentials: false }
+      - uses: actions/checkout@v7
+        with:
+          repository: SideStore/SideStore
+          ref: ${{ needs.check.outputs.upstream }}
+          submodules: recursive
+          path: src
+          persist-credentials: false
+      - name: Patch and check it
+        run: |
+          set -euo pipefail
+          p="$PWD/mine/patches"
+          put() {
+            if git -C "$1" apply --check "$p/$2.patch"; then git -C "$1" apply "$p/$2.patch"; echo "$2: applied"
+            elif git -C "$1" apply -R --check "$p/$2.patch" 2>/dev/null; then echo "$2: already in SideStore"
+            else echo "::error::$2.patch no longer fits this SideStore version"; exit 1; fi
+          }
+          put src/Dependencies/SideSign healthkit
+          put src/Dependencies/minimuxer minimuxer
+          put src app
+          put src login
+          put src remote
+          put src source
+          mkdir t && cp src/Dependencies/SideSign/Sources/Models/{Feature,Entitlement,AppID}.swift mine/check/main.swift t/
+          swiftc t/*.swift -o t/check && t/check
+          { echo 'import Foundation'; echo 'func debugLog(_ s: String) { print(s) }'; sed -n '/^private enum PrivateSharedFolder/,/^}/p' src/Shared/Extensions/FileManager+SharedDirectories.swift; cat mine/check/shared.swift; } > shared.swift
+          swiftc shared.swift -o shared && ./shared
+      - uses: maxim-lobanov/setup-xcode@v1.7.0
+        with: { xcode-version: "27.2" }
+      - run: brew install ldid xcbeautify
+      - name: Build
+        working-directory: src
+        run: |
+          set -o pipefail
+          # Each build needs its own version, or SideStore does not offer it as an update.
+          n=$((GITHUB_RUN_NUMBER + 100))
+          sed -i '' -E "s/^(MARKETING_VERSION = [0-9]+\.[0-9]+)\..*/\1.$n/; s/^(CURRENT_PROJECT_VERSION = ).*/\1$((700 + n))/" Build.xcconfig
+          grep -E '^(MARKETING|CURRENT_PROJECT)_VERSION' Build.xcconfig
+          python3 scripts/ci/workflow.py build
+          test -s SideStore.ipa
+          shasum -a 256 SideStore.ipa
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: build-log, path: src/build/logs, retention-days: 7 }
+      - uses: actions/upload-artifact@v7
+        with: { name: SideStore, path: src/SideStore.ipa, retention-days: 14, if-no-files-found: error }
+
+  publish:
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with: { name: SideStore, path: /tmp/ipa }
+      - name: Release, then switch the source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM: ${{ needs.check.outputs.upstream }}
+          PATCHES: ${{ needs.check.outputs.patches }}
+        run: |
+          set -euo pipefail
+          version=$(python3 scripts/source.py /tmp/ipa/SideStore.ipa)
+          gh release create "v$version" /tmp/ipa/SideStore.ipa --title "SideStore $version" --target "$GITHUB_SHA" \
+            --notes "SideStore [\`${UPSTREAM:0:8}\`](https://github.com/SideStore/SideStore/commit/$UPSTREAM) con los parches de este repositorio."
+          sum=$(sha256sum /tmp/ipa/SideStore.ipa | cut -d' ' -f1)
+          url=$(jq -r '.apps[0].versions[0].downloadURL' source.json)
+          test "$(curl -fsSL --retry 5 --retry-all-errors "$url" | sha256sum | cut -d' ' -f1)" = "$sum"
+          jq -n --arg u "$UPSTREAM" --arg p "$PATCHES" '{upstream:$u,patches:$p}' > built.json
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add source.json built.json && git commit -m "SideStore $version" && git push

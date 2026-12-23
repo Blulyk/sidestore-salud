@@ -1,0 +1,129 @@
+diff --git a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+index 9dfb2c5..dc3cafe 100644
+--- a/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
++++ b/SideStore/Core/DeviceApi/MinimuxerWrapper.swift
+@@ -172,7 +172,7 @@ func bindConnectionConfig() async {
+         setRemoteReachable: { value in Task { @MainActor in config.remoteReachable = value } },
+         getOverrideTunnelPeerIp: { config.overrideTunnelPeerIp },
+         setOverrideTunnelPeerReachable: { value in Task { @MainActor in config.overrideTunnelPeerReachable = value } },
+-        getConnectionMode: { config.useLocalVPN ? .localVPN : .remoteServer },
++        getConnectionMode: { config.usesRemoteEndpoint ? .remoteServer : .localVPN },
+         resolveServicePort: { failed in
+             guard UserDefaults.standard.isAutoRetryRemotePairingPortEnabled else {
+                 return failed
+diff --git a/SideStore/Core/Shortcuts/CellularRefreshManager.swift b/SideStore/Core/Shortcuts/CellularRefreshManager.swift
+index bbea37e..3ee28a0 100644
+--- a/SideStore/Core/Shortcuts/CellularRefreshManager.swift
++++ b/SideStore/Core/Shortcuts/CellularRefreshManager.swift
+@@ -31,7 +31,8 @@ public final class CellularRefreshManager: @unchecked Sendable {
+     }
+ 
+     public var isEnabled: Bool {
+-        return UserDefaults.standard.isCellularRefreshEnabled
++        // turning cellular data off would cut the connection to a remote endpoint
++        return UserDefaults.standard.isCellularRefreshEnabled && !ConnectionConfig.shared.usesRemoteEndpoint
+     }
+ 
+     public var isCellularMode: Bool {
+diff --git a/SideStore/Views/Settings/Advanced/Connection/ConnectionConfig.swift b/SideStore/Views/Settings/Advanced/Connection/ConnectionConfig.swift
+index 22f8d09..4bd1813 100644
+--- a/SideStore/Views/Settings/Advanced/Connection/ConnectionConfig.swift
++++ b/SideStore/Views/Settings/Advanced/Connection/ConnectionConfig.swift
+@@ -8,6 +8,7 @@
+ 
+ import SwiftUI
+ import Combine
++import Minimuxer
+ 
+ final class ConnectionConfig: ObservableObject {
+     static let shared = ConnectionConfig()
+@@ -71,6 +72,21 @@ final class ConnectionConfig: ObservableObject {
+         set { UserDefaults.standard.wireGuardServerPort = newValue }
+     }
+ 
++    /// Remote endpoint, unless it lives in a tailnet and Tailscale is off: then the local VPN is used.
++    var usesRemoteEndpoint: Bool {
++        guard !useLocalVPN else { return false }
++        guard Self.isTailnetAddress(remoteServerIp) else { return true }
++        return minimuxer.network.activeInterfaces.contains {
++            $0.name.lowercased().hasPrefix("utun") && Self.isTailnetAddress($0.ip)
++        }
++    }
++
++    /// 100.64.0.0/10, the range Tailscale assigns to its devices.
++    static func isTailnetAddress(_ ip: String) -> Bool {
++        let octets = ip.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: ".").compactMap { UInt8($0) }
++        return octets.count == 4 && octets[0] == 100 && (64...127).contains(octets[1])
++    }
++
+     var tunnelPeerActive: ActiveState { tunnelPeerReachable ? .yes : .no }
+     var overrideTunnelPeerActive: ActiveState { overrideTunnelPeerReachable ? .yes : .no }
+     var remoteActive: ActiveState { remoteReachable ? .yes : .no }
+diff --git a/SideStore/Views/Settings/Advanced/Connection/ConnectionConfigView.swift b/SideStore/Views/Settings/Advanced/Connection/ConnectionConfigView.swift
+index 9bd19b2..8a6cd36 100644
+--- a/SideStore/Views/Settings/Advanced/Connection/ConnectionConfigView.swift
++++ b/SideStore/Views/Settings/Advanced/Connection/ConnectionConfigView.swift
+@@ -152,7 +152,7 @@ struct ConnectionConfigView: View {
+                     } footer: {
+                         HStack(alignment: .top, spacing: 0) {
+                             Text("Note: ")
+-                            Text("'Device IP' is mandatory. 'RemotePair Port' is optional (prefers auto-discovery or default \(String(AppConstants.Minimuxer.remotePairingPort)).")
++                            Text("'Device IP' is mandatory. 'RemotePair Port' is optional (prefers auto-discovery or default \(String(AppConstants.Minimuxer.remotePairingPort))). With a Tailscale address (100.x), SideStore uses it while Tailscale is on and falls back to LocalDevVPN when it is off.")
+                         }
+                     }
+                 }
+diff --git a/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift b/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift
+index 646b3c7..449d5dd 100644
+--- a/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift
++++ b/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift
+@@ -57,7 +57,7 @@ struct HealthCheckView: View {
+             Section(header: Text("Core Requirements")) {
+                 DependencyRow(
+                     title: "Network Connectivity",
+-                    subtitle: viewModel.networkSatisfied == nil ? "Unknown" : (viewModel.isWifiSatisfied ? "Wi-Fi Active" : "No Connection"),
++                    subtitle: viewModel.networkSatisfied == nil ? "Unknown" : (viewModel.isWifiSatisfied ? "Wi-Fi Active" : (viewModel.networkSatisfied == true ? "VPN Active, no Wi-Fi" : "No Connection")),
+                     isSatisfied: viewModel.networkSatisfied
+                 )
+                 
+diff --git a/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckViewModel.swift b/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckViewModel.swift
+index 25575ef..bbecfc6 100644
+--- a/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckViewModel.swift
++++ b/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckViewModel.swift
+@@ -8,6 +8,7 @@
+ 
+ import SwiftUI
+ import Minimuxer
++import MinimuxerCommon
+ import Combine
+ 
+ /*
+@@ -117,7 +118,10 @@ final class HealthCheckViewModel: ObservableObject {
+         }
+         
+         let targetIp = mode == .localVPN ? (overrideTunnelPeerEffective ? overrideTunnelPeerIp : (ConnectionConfig.shared.tunnelPeerIp ?? "")) : remoteServerIp
+-        let pingSuccess = !targetIp.isEmpty && minimuxer.core.testDeviceConnection(ifaddr: targetIp)
++        let pingTimeout = mode == .remoteServer
++            ? max(minimuxer.core.deviceProbeTimeout, MinimuxerConstants.remoteTCPProbeTimeoutMs)
++            : minimuxer.core.deviceProbeTimeout
++        let pingSuccess = !targetIp.isEmpty && minimuxer.core.testDeviceConnection(ifaddr: targetIp, timeout: pingTimeout)
+         
+         let ddi = (try? await minimuxer.core.isDDIMounted()) ?? false
+         let pairingVerified = (try? await fetchUDID(forceLive: true)) != nil
+@@ -175,7 +179,7 @@ final class HealthCheckViewModel: ObservableObject {
+         self.isUTunAvailable = network.isUTunAvailable
+         self.isIKEv2IPSecAvailable = network.isIKEv2IPSecAvailable
+         self.availableInterfaces = network.activeInterfaces
+-        self.networkSatisfied = network.isWifiSatisfied
++        self.networkSatisfied = network.isWifiSatisfied || (self.connectionMode == .remoteServer && network.isUTunAvailable)
+         if self.connectionMode == .localVPN {
+             self.vpnSatisfied = network.isUTunAvailable
+             if !self.isRPPairing {
+@@ -196,7 +200,7 @@ final class HealthCheckViewModel: ObservableObject {
+     nonisolated private func computeStatuses(
+         _ m: HealthCheckMetrics
+     ) -> CoreRequirementStatuses {
+-        let netSat = m.wifi
++        let netSat = m.wifi || (m.connectionMode == .remoteServer && m.utun)
+         let vpnSat = m.utun
+         let isRp = m.protocolStr == "Remote Pairing"
+         let ipsecSat = isRp ? nil : m.ipsec

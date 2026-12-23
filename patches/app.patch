@@ -1,0 +1,267 @@
+diff --git a/AltStore/Resources/ReleaseEntitlements.plist b/AltStore/Resources/ReleaseEntitlements.plist
+index 8b3ff4b..0a4a491 100644
+--- a/AltStore/Resources/ReleaseEntitlements.plist
++++ b/AltStore/Resources/ReleaseEntitlements.plist
+@@ -14,6 +14,10 @@
+ 	<array>
+ 		<string>group.com.SideStore.SideStore</string>
+ 	</array>
++	<key>keychain-access-groups</key>
++	<array>
++		<string>XYZ0123456.*</string>
++	</array>
+ 	<key>get-task-allow</key>
+ 	<true/>
+ </dict>
+diff --git a/AltStore/Settings/SettingsViewController.swift b/AltStore/Settings/SettingsViewController.swift
+index 3abdb14..13a52a1 100644
+--- a/AltStore/Settings/SettingsViewController.swift
++++ b/AltStore/Settings/SettingsViewController.swift
+@@ -726,7 +726,7 @@ private extension SettingsViewController
+         Task { @MainActor [weak self] in
+             guard let self = self else { return }
+             do {
+-                let result = try await AuthManager.shared.signIn(presentingViewController: self)
++                let result = try await AuthManager.shared.signIn(presentingViewController: self, skipDeviceRegistration: !PairingFileManager.shared.hasPairingFile())
+                 debugLog("[SettingsVC] signIn() authentication succeeded for team: \(result.team.name) (\(result.team.identifier))")
+             } catch is CancellationError {
+                 debugLog("[SettingsVC] signIn() authentication cancelled by user")
+diff --git a/Shared/Extensions/FileManager+SharedDirectories.swift b/Shared/Extensions/FileManager+SharedDirectories.swift
+index 081f07a..b8d85d4 100644
+--- a/Shared/Extensions/FileManager+SharedDirectories.swift
++++ b/Shared/Extensions/FileManager+SharedDirectories.swift
+@@ -8,17 +8,84 @@
+ 
+ import Foundation
+ 
++/// Data kept while another signer had dropped the App Group. Once the group is back
++/// (first self-update), it is copied there so the session and app list survive.
++private enum PrivateSharedFolder
++{
++    static let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
++        .appendingPathComponent("SideStoreShared", isDirectory: true)
++
++    private static let lock = NSLock()
++    nonisolated(unsafe) private static var result: Bool?
++
++    /// False when the data could not be moved: keep using the private folder and retry on the next start.
++    static func moveOnce(to group: URL) -> Bool
++    {
++        lock.lock()
++        defer { lock.unlock() }
++        if let result { return result }
++        let moved: Bool
++        do {
++            if Bundle.main.bundleURL.pathExtension == "app" { try move(from: url, to: group) }
++            moved = true
++        } catch {
++            debugLog("[FileManager] Moving the private data to the App Group failed: \(error)")
++            moved = false
++        }
++        result = moved
++        return moved
++    }
++
++    static func move(from url: URL, to group: URL) throws
++    {
++        let fm = FileManager.default
++        guard fm.fileExists(atPath: url.path) else { return }
++        for item in try fm.contentsOfDirectory(at: url, includingPropertiesForKeys: nil)
++        {
++            let target = group.appendingPathComponent(item.lastPathComponent)
++            if fm.fileExists(atPath: target.path)
++            {
++                // Only an empty Database folder may be replaced; anything else in the group wins.
++                let files = (try? fm.contentsOfDirectory(atPath: target.path)) ?? []
++                guard item.lastPathComponent == "Database", !files.contains(where: { $0.hasSuffix(".sqlite") }) else { continue }
++                try fm.removeItem(at: target)
++            }
++            // Copy under another name first: an interrupted copy is never taken for a complete one.
++            let partial = group.appendingPathComponent(item.lastPathComponent + ".migrating")
++            try? fm.removeItem(at: partial)
++            try fm.copyItem(at: item, to: partial)
++            try fm.moveItem(at: partial, to: target)
++        }
++        // Keep the original as a backup, out of the way of the next start.
++        let backup = url.deletingLastPathComponent().appendingPathComponent("SideStoreShared-migrated", isDirectory: true)
++        try? fm.removeItem(at: backup)
++        try? fm.moveItem(at: url, to: backup)
++    }
++}
++
+ public extension FileManager
+ {
+     var altstoreSharedDirectory: URL? {
+         #if os(tvOS)
+         return self.cachesDirectory
+         #else
++        // Another signer may rename or drop the App Group: use any accessible one, or a private folder.
++        let ownGroup = Bundle.main.altstoreAppGroup
++        if ownGroup.flatMap({ self.containerURL(forSecurityApplicationGroupIdentifier: $0) }) == nil {
++            for group in Bundle.main.appGroups {
++                if let url = self.containerURL(forSecurityApplicationGroupIdentifier: group) { return url }
++            }
++            let privateURL = PrivateSharedFolder.url
++            try? self.createDirectory(at: privateURL, withIntermediateDirectories: true)
++            return privateURL
++        }
++
+         guard let appGroup = Bundle.main.altstoreAppGroup else {
+             return nil
+         }
+         
+         let sharedDirectoryURL = self.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
++        if let sharedDirectoryURL, !PrivateSharedFolder.moveOnce(to: sharedDirectoryURL) { return PrivateSharedFolder.url }
+         return sharedDirectoryURL
+         #endif
+     }
+diff --git a/SideStore/Core/Auth/Flows/CertificateProvisioningFlow.swift b/SideStore/Core/Auth/Flows/CertificateProvisioningFlow.swift
+index 9412a17..859c682 100644
+--- a/SideStore/Core/Auth/Flows/CertificateProvisioningFlow.swift
++++ b/SideStore/Core/Auth/Flows/CertificateProvisioningFlow.swift
+@@ -60,7 +60,7 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
+         } else if self.skipCertificateProvisioning {
+             return activeCert
+         } else {
+-            let certificate = try await self.fetchCertificate(for: team)
++            guard let certificate = try await self.fetchCertificate(for: team) else { return nil }
+             try CertificateManager.shared.setActiveCertificate(certificate)
+             return certificate
+         }
+@@ -75,7 +75,7 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
+         return fetched
+     }
+     
+-    private func fetchCertificate(for team: ALTTeam) async throws -> ALTCertificate {
++    private func fetchCertificate(for team: ALTTeam) async throws -> ALTCertificate? {
+         let portalCertificates = try await DeveloperPortalProxy.shared.fetchCertificates(team: team)
+         self.portalCertificates = portalCertificates
+         
+@@ -104,8 +104,13 @@ final class CertificateProvisioningFlow: @unchecked Sendable {
+             return cert
+         }
+         
+-        if portalCertificates.isEmpty {
++        if portalCertificates.isEmpty, team.isPaid || PairingFileManager.shared.hasPairingFile() {
+             return try await self.requestCertificate(for: team)
++        } else if !team.isPaid {
++            // The certificate belongs to another signer on this device. Never revoke or replace it:
++            // sign in without one until its .p12 is imported.
++            debugLog("[CertificateProvisioningFlow] Existing certificate without private key. Leaving it untouched.")
++            return nil
+         } else {
+             return try await self.replaceCertificate(portalCertificates: portalCertificates, for: team)
+         }
+diff --git a/SideStore/Views/Onboarding/OnboardingView.swift b/SideStore/Views/Onboarding/OnboardingView.swift
+index 5651452..c301d84 100644
+--- a/SideStore/Views/Onboarding/OnboardingView.swift
++++ b/SideStore/Views/Onboarding/OnboardingView.swift
+@@ -572,6 +572,7 @@ private struct AppleIDStep: View {
+                         do {
+                             _ = try await AuthManager.shared.signIn(
+                                 presentingViewController: UIApplication.shared.topViewController(),
++                                skipDeviceRegistration: !PairingFileManager.shared.hasPairingFile(),
+                                 skipResign: true,
+                                 skipHowTos: true
+                             )
+diff --git a/SideStore/Views/Settings/Advanced/DeveloperServices/AppIDs/AppIDDetailView.swift b/SideStore/Views/Settings/Advanced/DeveloperServices/AppIDs/AppIDDetailView.swift
+index d940f2e..ba9549a 100644
+--- a/SideStore/Views/Settings/Advanced/DeveloperServices/AppIDs/AppIDDetailView.swift
++++ b/SideStore/Views/Settings/Advanced/DeveloperServices/AppIDs/AppIDDetailView.swift
+@@ -17,6 +17,7 @@ struct AppIDDetailView: View {
+     @State private var selectedGroupIDs: Set<String> = []
+     @State private var hasModifiedGroups = false
+     @State private var isSavingGroups = false
++    @State private var healthError: String? = nil
+ 
+     init(appID: ALTAppID, viewModel: DeveloperServicesViewModel, presentingViewController: UIViewController? = nil) {
+         self.appID = appID
+@@ -39,6 +40,32 @@ struct AppIDDetailView: View {
+                 }
+             }
+ 
++            Section(header: Text("Salud (HealthKit)"), footer: Text("Después, renueva la app con tu firmador para que descargue el permiso.")) {
++                if currentAppID.features[.healthKit] == "true" {
++                    Label("Salud activada", systemImage: "checkmark.circle.fill")
++                        .foregroundColor(.green)
++                } else {
++                    SwiftUI.Button {
++                        Task {
++                            healthError = nil
++                            healthError = await viewModel.enableHealthKit(for: currentAppID)
++                        }
++                    } label: {
++                        HStack {
++                            Label("Activar Salud", systemImage: "heart.fill")
++                            Spacer()
++                            if viewModel.isActionLoading { ProgressView() }
++                        }
++                    }
++                    .disabled(viewModel.isActionLoading)
++                    if let healthError {
++                        Text(healthError)
++                            .font(.footnote)
++                            .foregroundColor(.red)
++                    }
++                }
++            }
++
+             Section(header: Text("Capabilities & Features (\(currentAppID.features.count))")) {
+                 if currentAppID.features.isEmpty {
+                     Text("No special features enabled for this App ID.")
+@@ -163,7 +190,7 @@ struct AppIDDetailView: View {
+     private func initializeSelectedGroups() {
+         var initial = Set<String>()
+         let appGroupFeatureKey = Feature.appGroups.rawValue
+-        if currentAppID.features.keys.contains(where: { $0.rawValue == appGroupFeatureKey }) {
++        if currentAppID.features[Feature(rawValue: appGroupFeatureKey)] == "true" {
+             for group in viewModel.appGroups {
+                 initial.insert(group.identifier)
+             }
+@@ -181,6 +208,7 @@ struct AppIDDetailView: View {
+     private func displayName(for feature: Feature) -> String {
+         switch feature {
+         case .appGroups: return "App Groups"
++        case .healthKit: return "HealthKit"
+         case .gameCenter: return "Game Center"
+         case .inAppPurchase: return "In-App Purchase"
+         case .pushNotifications: return "Push Notifications"
+diff --git a/SideStore/Views/Settings/Advanced/DeveloperServices/DeveloperServicesViewModel.swift b/SideStore/Views/Settings/Advanced/DeveloperServices/DeveloperServicesViewModel.swift
+index 5d784ed..663281f 100644
+--- a/SideStore/Views/Settings/Advanced/DeveloperServices/DeveloperServicesViewModel.swift
++++ b/SideStore/Views/Settings/Advanced/DeveloperServices/DeveloperServicesViewModel.swift
+@@ -137,6 +137,34 @@ class DeveloperServicesViewModel: ObservableObject {
+         }
+     }
+ 
++    /// Turns HealthKit on for an existing App ID and reads it back from the portal.
++    /// Returns what went wrong, or nil when HealthKit is on and nothing else was turned off.
++    func enableHealthKit(for appID: ALTAppID) async -> String? {
++        self.isActionLoading = true
++        defer { self.isActionLoading = false }
++        do {
++            var request = appID
++            request.features = [.healthKit: "true"]
++            _ = try await DeveloperPortalProxy.shared.updateAppID(request)
++
++            let ids = try await DeveloperPortalProxy.shared.fetchAppIDs()
++            self.appIDs = ids.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
++            let after = ids.first(where: { $0.identifier == appID.identifier })?.features ?? [:]
++            guard after[.healthKit] == "true" else {
++                return "Apple ha aceptado el cambio, pero Salud no aparece activada en este App ID."
++            }
++            let lost = appID.features.filter { $0.value == "true" && after[$0.key] != "true" }.map { $0.key.rawValue }.sorted()
++            guard lost.isEmpty else {
++                return "Salud está activada, pero se han desactivado otras capacidades: \(lost.joined(separator: ", "))"
++            }
++            self.showToastMessage("Salud activada en '\(appID.name)'")
++            return nil
++        } catch {
++            debugLog("[DeveloperServices] enableHealthKit failed: \(error)")
++            return error.localizedDescription
++        }
++    }
++
+     func updateAppGroups(for appID: ALTAppID, to selectedGroups: [ALTAppGroup], presentingViewController: UIViewController? = nil) async -> Bool {
+         self.isActionLoading = true
+         defer { self.isActionLoading = false }

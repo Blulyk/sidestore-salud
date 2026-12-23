@@ -1,0 +1,86 @@
+diff --git a/Sources/Models/AppID.swift b/Sources/Models/AppID.swift
+index 62b2f78..f15dd91 100644
+--- a/Sources/Models/AppID.swift
++++ b/Sources/Models/AppID.swift
+@@ -51,16 +51,26 @@ public struct AppID: Sendable, Codable, Identifiable {
+         self.bundleIdentifier = try container.decodeIfPresent(String.self, forKey: .bundleIdentifier) ?? ""
+         self.expirationDate = try container.decodeIfPresent(Date.self, forKey: .expirationDate)
+ 
+-        if let featMap = try? container.decodeIfPresent([String: String].self, forKey: .features) {
+-            self.features = featMap.reduce(into: [:]) { $0[Feature(rawValue: $1.key)] = $1.value }
+-        } else if let boolMap = try? container.decodeIfPresent([String: Bool].self, forKey: .features) {
+-            self.features = boolMap.reduce(into: [:]) { $0[Feature(rawValue: $1.key)] = $1.value ? "true" : "false" }
+-        } else {
+-            self.features = [:]
++        // Apple can mix booleans and strings in the same dictionary.
++        let featMap = (try? container.decodeIfPresent([String: FeatureValue].self, forKey: .features)) ?? [:]
++        self.features = featMap.reduce(into: [:]) { result, item in
++            if let text = item.value.text { result[Feature(rawValue: item.key)] = text }
+         }
+         self.entitlements = [:]
+     }
+ 
++    private struct FeatureValue: Decodable {
++        let text: String?
++        init(from decoder: Decoder) throws {
++            let value = try decoder.singleValueContainer()
++            if let flag = try? value.decode(Bool.self) {
++                self.text = flag ? "true" : "false"
++            } else {
++                self.text = try? value.decode(String.self)
++            }
++        }
++    }
++
+     public func encode(to encoder: Encoder) throws {
+         var container = encoder.container(keyedBy: CodingKeys.self)
+         try container.encode(name, forKey: .name)
+diff --git a/Sources/Models/Entitlement.swift b/Sources/Models/Entitlement.swift
+index 839cec3..ea0de95 100644
+--- a/Sources/Models/Entitlement.swift
++++ b/Sources/Models/Entitlement.swift
+@@ -79,7 +79,8 @@ public extension Entitlement {
+         .extendedVirtualAddressing,
+         .teamIdentifier,
+         .keychainAccessGroups,
+-        .applicationIdentifier
++        .applicationIdentifier,
++        .healthKit
+     ]
+ 
+     static let paidEntitlements: Set<Entitlement> = [
+diff --git a/Sources/Models/Feature.swift b/Sources/Models/Feature.swift
+index 554fc75..683c1b1 100644
+--- a/Sources/Models/Feature.swift
++++ b/Sources/Models/Feature.swift
+@@ -46,6 +46,7 @@ public struct Feature: RawRepresentable, Hashable, Codable, Sendable, Expressibl
+         case .pushNotifications:               self = .pushNotifications
+         case .gameCenter:                      self = .gameCenter
+         case .inAppPurchase:                   self = .inAppPurchase
++        case .healthKit:                       self = .healthKit
+         default:
+             return nil
+         }
+@@ -74,10 +75,12 @@ public extension Feature {
+     static let increasedMemoryLimit: Feature            = "increasedMemoryLimit"
+     static let extendedVirtualAddressing: Feature       = "extendedVirtualAddressing"
+     static let increasedDebuggingMemoryLimit: Feature   = "increasedDebuggingMemoryLimit"
++    static let healthKit: Feature                       = "HK421J6T7P"
+ 
+     static let freeFeatures: Set<Feature> = [
+         .appGroups,
+-        .interAppAudio
++        .interAppAudio,
++        .healthKit
+     ]
+ 
+     static let paidFeatures: Set<Feature> = [
+@@ -101,6 +104,7 @@ public extension Feature {
+         .wirelessAccessoryConfiguration,
+         .increasedMemoryLimit,
+         .extendedVirtualAddressing,
+-        .increasedDebuggingMemoryLimit
++        .increasedDebuggingMemoryLimit,
++        .healthKit
+     ]
+ }

@@ -1,0 +1,110 @@
+diff --git a/Common/MinimuxerConstants.swift b/Common/MinimuxerConstants.swift
+index 3fb18a8..236ff13 100644
+--- a/Common/MinimuxerConstants.swift
++++ b/Common/MinimuxerConstants.swift
+@@ -25,6 +25,7 @@ public enum MinimuxerConstants {
+     
+     public static let deviceFetchTimeoutMs: UInt16 = 5000
+     public static var defaultTCPProbeTimeoutMs: Int = 250
++    public static let remoteTCPProbeTimeoutMs: Int = 3000    // round trip through a remote endpoint, maybe over cellular
+     
+     public static let pkgPath = "PublicStaging"
+     public static let usbmuxdEnvKey = "USBMUXD_SOCKET_ADDRESS"
+diff --git a/Sources/MinimuxerImpl.swift b/Sources/MinimuxerImpl.swift
+index 4c05971..577c4f9 100644
+--- a/Sources/MinimuxerImpl.swift
++++ b/Sources/MinimuxerImpl.swift
+@@ -114,8 +114,12 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+             return .failure(.notStarted("Minimuxer has not been started"))
+         }
+ 
++        // check connection mode
++        let connectionMode = await getConnectionMode()
++
+         // check connection status first
+-        if withNetworkCheck && !(
++        // a remote endpoint is reached through any network, only the local loopback needs Wi-Fi
++        if withNetworkCheck && connectionMode != .remoteServer && !(
+             self.network.isWifiSatisfied   /* ||
+             self.network.isWiredSatisfied     ||
+             self.network.isUsbSatisfied       ||
+@@ -125,8 +129,6 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+             return .failure(.noConnection("No wifi interface satisfied"))
+         }
+ 
+-        // check connection mode
+-        let connectionMode = await getConnectionMode()
+         let net = self.network
+ 
+         switch connectionMode {
+@@ -149,7 +151,8 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+                 }
+ 
+             case .remoteServer:
+-                break
++                // the VPN carrying this connection may have come up after the last network event
++                await net.refreshEndpoint()
+         }
+ 
+         // check if pairing file is loaded
+@@ -170,13 +173,19 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+                     return .failure(.noDevice("VPN tunnel iface is up but tunnel peer IP is not yet reachable — VPN may not be routing device traffic correctly. Cause: \(error.localizedDescription)"))
+                 case .remoteServer:
+                     debugLog("[minimuxer] minimuxer not ready: remote endpoint IP is not configured or reachable")
++                    guard net.isWifiSatisfied else {
++                        return .failure(.notReachable("Remote endpoint is not reachable without Wi-Fi: iOS may be keeping the pairing port closed. Join any Wi-Fi network and retry"))
++                    }
+                     return .failure(.noDevice("Remote endpoint IP is not configured or reachable. Cause: \(error.localizedDescription)"))
+                 case .notConfigured:
+                     return .failure(connectionNotConfiguredError())
+             }
+         }
+         
+-        let peerReachable = testDeviceConnection(ifaddr: deviceIp)
++        let probeTimeout = connectionMode == .remoteServer
++            ? max(self.deviceProbeTimeout, MinimuxerConstants.remoteTCPProbeTimeoutMs)
++            : self.deviceProbeTimeout
++        let peerReachable = testDeviceConnection(ifaddr: deviceIp, timeout: probeTimeout)
+         if !peerReachable {
+             switch connectionMode {
+                 case .localVPN:
+diff --git a/Sources/Services/DeviceConnectionManager.swift b/Sources/Services/DeviceConnectionManager.swift
+index 01b6e27..9cd8a42 100644
+--- a/Sources/Services/DeviceConnectionManager.swift
++++ b/Sources/Services/DeviceConnectionManager.swift
+@@ -63,14 +63,15 @@ actor DeviceConnectionManager {
+         connectionConfigCache?.getConnectionMode() ?? .notConfigured
+     }
+ 
+-    private func tcpProbe(_ ip: String?) async -> Bool {
++    private func tcpProbe(_ ip: String?, minimumTimeoutMs: Int = 0) async -> Bool {
+         guard let ip, !ip.isEmpty else {
+             debugLog("[minimuxer] [iface] tcpProbe skipped — IP is nil or empty")
+             return false
+         }
+         let currentProtocol = gateway.pairingFileType
+         let currentPort = gateway.servicePort
+-        var reachable = NetworkUtils.testTCP(ip: ip, port: currentPort, timeoutMs: deviceProbeTimeout)
++        let timeoutMs = max(deviceProbeTimeout, minimumTimeoutMs)
++        var reachable = NetworkUtils.testTCP(ip: ip, port: currentPort, timeoutMs: timeoutMs)
+ 
+         if !reachable, let resolver = connectionConfigCache?.resolveServicePort {
+             let current = ServicePort(protocolType: currentProtocol, port: currentPort)
+@@ -78,7 +79,7 @@ actor DeviceConnectionManager {
+ 
+             if resolved.port != currentPort {
+                 // retry probe after resolving new target port
+-                let newPortReachable = NetworkUtils.testTCP(ip: ip, port: resolved.port, timeoutMs: deviceProbeTimeout)
++                let newPortReachable = NetworkUtils.testTCP(ip: ip, port: resolved.port, timeoutMs: timeoutMs)
+                 if newPortReachable {
+                     gateway.setPort(resolved.port, for: currentProtocol)
+                     reachable = true
+@@ -167,7 +168,7 @@ actor DeviceConnectionManager {
+             case .remoteServer:
+                 let rawServerIp = connectionConfigCache?.getRemoteServerIp()
+                 let serverIp = (rawServerIp?.isEmpty ?? true) ? nil : rawServerIp
+-                let reachable = await tcpProbe(serverIp)
++                let reachable = await tcpProbe(serverIp, minimumTimeoutMs: MinimuxerConstants.remoteTCPProbeTimeoutMs)
+                 if self.lastConnectionMode == connectionMode && serverIp == remoteServerIp && reachable == isRemoteServerIpReachable {
+                     debugLog("[minimuxer] [iface] no remote server state changes detected, skipping refresh")
+                     return false

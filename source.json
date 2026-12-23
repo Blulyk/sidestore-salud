@@ -1,0 +1,21 @@
+{
+  "name": "SideStore con Salud",
+  "identifier": "com.blulyk.sidestore-salud",
+  "sourceURL": "https://raw.githubusercontent.com/Blulyk/sidestore-salud/main/source.json",
+  "iconURL": "https://sidestore.io/apps-v2.json/apps/sidestore/icon.png",
+  "subtitle": "SideStore que conserva HealthKit y se actualiza solo",
+  "tintColor": "#A405FA",
+  "apps": [
+    {
+      "name": "SideStore",
+      "bundleIdentifier": "com.SideStore.SideStore",
+      "developerName": "SideStore Team · parches de Blulyk",
+      "subtitle": "Compilación no oficial",
+      "localizedDescription": "SideStore con el permiso de Salud (HealthKit) para cuentas gratuitas, conexión por Tailscale y arreglos de inicio de sesión. Compilación no oficial: https://github.com/Blulyk/sidestore-salud",
+      "iconURL": "https://sidestore.io/apps-v2.json/apps/sidestore/icon.png",
+      "tintColor": "#A405FA",
+      "versions": []
+    }
+  ],
+  "news": []
+}
