@@ -33,7 +33,11 @@ jobs:
           old=$(jq -r '.upstream // ""' built.json)
           # Never go back to an older one.
           if [ -n "$old" ] && [ "$old" != "$new" ]; then
-            [ "$(gh api "repos/SideStore/SideStore/compare/$old...$new" --jq .status)" = ahead ] || new=$old
+            case "$(gh api "repos/SideStore/SideStore/compare/$old...$new" --jq .status)" in
+              ahead) ;;
+              behind) new=$old ;;
+              *) echo "::error::SideStore rewrote its history; choose the commit by hand"; exit 1 ;;
+            esac
           fi
           patches=$(cat patches/*.patch | sha256sum | cut -d' ' -f1)
           build=false

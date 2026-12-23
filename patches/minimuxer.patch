@@ -11,7 +11,7 @@ index 3fb18a8..236ff13 100644
      public static let pkgPath = "PublicStaging"
      public static let usbmuxdEnvKey = "USBMUXD_SOCKET_ADDRESS"
 diff --git a/Sources/MinimuxerImpl.swift b/Sources/MinimuxerImpl.swift
-index 4c05971..577c4f9 100644
+index 4c05971..bf5deb3 100644
 --- a/Sources/MinimuxerImpl.swift
 +++ b/Sources/MinimuxerImpl.swift
 @@ -114,8 +114,12 @@ final internal class MinimuxerImpl: MinimuxerAPI {
@@ -28,16 +28,20 @@ index 4c05971..577c4f9 100644
              self.network.isWifiSatisfied   /* ||
              self.network.isWiredSatisfied     ||
              self.network.isUsbSatisfied       ||
-@@ -125,8 +129,6 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+@@ -125,9 +129,10 @@ final internal class MinimuxerImpl: MinimuxerAPI {
              return .failure(.noConnection("No wifi interface satisfied"))
          }
  
 -        // check connection mode
 -        let connectionMode = await getConnectionMode()
          let net = self.network
++        if await self.connectionManager.isRefreshPending(for: connectionMode) {
++            await net.refreshEndpoint()     // or the address of the previous mode would be used
++        }
  
          switch connectionMode {
-@@ -149,7 +151,8 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+             case .notConfigured:
+@@ -149,7 +154,8 @@ final internal class MinimuxerImpl: MinimuxerAPI {
                  }
  
              case .remoteServer:
@@ -47,7 +51,7 @@ index 4c05971..577c4f9 100644
          }
  
          // check if pairing file is loaded
-@@ -170,13 +173,19 @@ final internal class MinimuxerImpl: MinimuxerAPI {
+@@ -170,13 +176,19 @@ final internal class MinimuxerImpl: MinimuxerAPI {
                      return .failure(.noDevice("VPN tunnel iface is up but tunnel peer IP is not yet reachable — VPN may not be routing device traffic correctly. Cause: \(error.localizedDescription)"))
                  case .remoteServer:
                      debugLog("[minimuxer] minimuxer not ready: remote endpoint IP is not configured or reachable")
@@ -69,14 +73,19 @@ index 4c05971..577c4f9 100644
              switch connectionMode {
                  case .localVPN:
 diff --git a/Sources/Services/DeviceConnectionManager.swift b/Sources/Services/DeviceConnectionManager.swift
-index 01b6e27..9cd8a42 100644
+index 01b6e27..4357326 100644
 --- a/Sources/Services/DeviceConnectionManager.swift
 +++ b/Sources/Services/DeviceConnectionManager.swift
-@@ -63,14 +63,15 @@ actor DeviceConnectionManager {
+@@ -63,14 +63,20 @@ actor DeviceConnectionManager {
          connectionConfigCache?.getConnectionMode() ?? .notConfigured
      }
  
 -    private func tcpProbe(_ ip: String?) async -> Bool {
++    /// The mode changed (Tailscale on or off) and the network event has not been handled yet.
++    func isRefreshPending(for mode: DeviceConnectionMode) -> Bool {
++        lastConnectionMode != mode
++    }
++
 +    private func tcpProbe(_ ip: String?, minimumTimeoutMs: Int = 0) async -> Bool {
          guard let ip, !ip.isEmpty else {
              debugLog("[minimuxer] [iface] tcpProbe skipped — IP is nil or empty")
@@ -90,7 +99,7 @@ index 01b6e27..9cd8a42 100644
  
          if !reachable, let resolver = connectionConfigCache?.resolveServicePort {
              let current = ServicePort(protocolType: currentProtocol, port: currentPort)
-@@ -78,7 +79,7 @@ actor DeviceConnectionManager {
+@@ -78,7 +84,7 @@ actor DeviceConnectionManager {
  
              if resolved.port != currentPort {
                  // retry probe after resolving new target port
@@ -99,7 +108,7 @@ index 01b6e27..9cd8a42 100644
                  if newPortReachable {
                      gateway.setPort(resolved.port, for: currentProtocol)
                      reachable = true
-@@ -167,7 +168,7 @@ actor DeviceConnectionManager {
+@@ -167,7 +173,7 @@ actor DeviceConnectionManager {
              case .remoteServer:
                  let rawServerIp = connectionConfigCache?.getRemoteServerIp()
                  let serverIp = (rawServerIp?.isEmpty ?? true) ? nil : rawServerIp

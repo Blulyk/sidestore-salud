@@ -15,47 +15,71 @@ index e5b1afe..d6e890a 100644
              else
              {
                  altStoreSource = Source.makeAltStoreSource(in: context)
+diff --git a/AltStore/Core/Model/InstalledApp.swift b/AltStore/Core/Model/InstalledApp.swift
+index ccb7133..aeb435f 100644
+--- a/AltStore/Core/Model/InstalledApp.swift
++++ b/AltStore/Core/Model/InstalledApp.swift
+@@ -211,6 +211,8 @@ public class InstalledApp: BaseEntity, InstalledAppProtocol
+         
+         // If semantic versions can't be parsed, fall back to string comparison
+         if currentSemVer == nil || latestSemVer == nil {
++            // Never offer an older version as an update.
++            guard latestVersion.version.compare(self.version, options: .numeric) != .orderedAscending else { return false }
+             return !matches(latestVersion)
+         }
+         let currentVer = SemanticVersion("\(currentSemVer!.major).\(currentSemVer!.minor).\(currentSemVer!.patch)")
 diff --git a/AltStore/Managing Apps/AppManager.swift b/AltStore/Managing Apps/AppManager.swift
-index 9397828..6dadca0 100644
+index 9397828..567d05a 100644
 --- a/AltStore/Managing Apps/AppManager.swift	
 +++ b/AltStore/Managing Apps/AppManager.swift	
-@@ -217,12 +217,27 @@ final class AppManager: ObservableObject, @unchecked Sendable
-         guard !sourceExists else { throw SourceError.duplicate(source, existingSource: nil) }
-         
+@@ -219,10 +219,39 @@ final class AppManager: ObservableObject, @unchecked Sendable
          try await context.performAsync {
-+            Self.linkSideloadedApps(in: context)
              try context.save()
          }
++        Self.linkSideloadedApps()
          
          NotificationCenter.default.post(name: AppManager.didAddSourceNotification, object: source)
      }
      
 +    /// Offers updates for apps installed from a file once a source with the same app is added.
-+    private static func linkSideloadedApps(in context: NSManagedObjectContext)
++    /// Uses its own context, after saving: until then every fetched app exists twice.
++    private static func linkSideloadedApps()
 +    {
-+        for installedApp in InstalledApp.all(in: context) where installedApp.storeApp == nil
-+        {
-+            let predicate = NSPredicate(format: "%K == %@", #keyPath(StoreApp.bundleIdentifier), installedApp.bundleIdentifier)
-+            let storeApps = StoreApp.all(satisfying: predicate, in: context)
++        let context = DatabaseManager.shared.persistentContainer.newBackgroundContext()
++        context.performAndWait {
++            for installedApp in InstalledApp.all(in: context) where installedApp.storeApp == nil
++            {
++                let predicate = NSPredicate(format: "%K == %@", #keyPath(StoreApp.bundleIdentifier), installedApp.bundleIdentifier)
++                let storeApps = StoreApp.all(satisfying: predicate, in: context)
++                
++                // With the app in several sources, choosing one is up to the user.
++                guard storeApps.count == 1, let storeApp = storeApps.first, storeApp.installedApp == nil else { continue }
++                installedApp.storeApp = storeApp
++                
++                if storeApp.latestSupportedVersion?.buildVersion != nil
++                {
++                    // Otherwise the installed version would be offered again as an update.
++                    installedApp.storeBuildVersion = installedApp.buildVersion
++                }
++            }
 +            
-+            // With the app in several sources, choosing one is up to the user.
-+            guard storeApps.count == 1, let storeApp = storeApps.first, storeApp.installedApp == nil else { continue }
-+            installedApp.storeApp = storeApp
++            guard context.hasChanges else { return }
++            do { try context.save() }
++            catch { debugLog("Failed to link sideloaded apps with their sources: \(error.localizedDescription)") }
 +        }
 +    }
 +    
      func remove(@AsyncManaged _ source: Source, presentingViewController: UIViewController) async throws
      {
          let (sourceName, sourceID) = await $source.perform { ($0.name, $0.identifier) }
-@@ -320,6 +335,8 @@ final class AppManager: ObservableObject, @unchecked Sendable
-                     }
+@@ -327,6 +356,7 @@ final class AppManager: ObservableObject, @unchecked Sendable
+                 } catch {
+                     debugLog("Failed to save managedObjectContext in fetchSources: \(error.localizedDescription)")
                  }
++                Self.linkSideloadedApps()
                  
-+                Self.linkSideloadedApps(in: managedObjectContext)
-+                
-                 do {
-                     if managedObjectContext.hasChanges {
-                         try managedObjectContext.save()
+                 if !errors.isEmpty {
+                     let sourcesSet = Set(sourceData.compactMap { managedObjectContext.object(with: $0.objectID) as? Source })
 diff --git a/SideStore/AppConstants.swift b/SideStore/AppConstants.swift
 index de03a9c..30543ce 100644
 --- a/SideStore/AppConstants.swift
