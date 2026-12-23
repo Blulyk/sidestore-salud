@@ -15,6 +15,47 @@ index e5b1afe..d6e890a 100644
              else
              {
                  altStoreSource = Source.makeAltStoreSource(in: context)
+diff --git a/AltStore/Managing Apps/AppManager.swift b/AltStore/Managing Apps/AppManager.swift
+index 9397828..6dadca0 100644
+--- a/AltStore/Managing Apps/AppManager.swift	
++++ b/AltStore/Managing Apps/AppManager.swift	
+@@ -217,12 +217,27 @@ final class AppManager: ObservableObject, @unchecked Sendable
+         guard !sourceExists else { throw SourceError.duplicate(source, existingSource: nil) }
+         
+         try await context.performAsync {
++            Self.linkSideloadedApps(in: context)
+             try context.save()
+         }
+         
+         NotificationCenter.default.post(name: AppManager.didAddSourceNotification, object: source)
+     }
+     
++    /// Offers updates for apps installed from a file once a source with the same app is added.
++    private static func linkSideloadedApps(in context: NSManagedObjectContext)
++    {
++        for installedApp in InstalledApp.all(in: context) where installedApp.storeApp == nil
++        {
++            let predicate = NSPredicate(format: "%K == %@", #keyPath(StoreApp.bundleIdentifier), installedApp.bundleIdentifier)
++            let storeApps = StoreApp.all(satisfying: predicate, in: context)
++            
++            // With the app in several sources, choosing one is up to the user.
++            guard storeApps.count == 1, let storeApp = storeApps.first, storeApp.installedApp == nil else { continue }
++            installedApp.storeApp = storeApp
++        }
++    }
++    
+     func remove(@AsyncManaged _ source: Source, presentingViewController: UIViewController) async throws
+     {
+         let (sourceName, sourceID) = await $source.perform { ($0.name, $0.identifier) }
+@@ -320,6 +335,8 @@ final class AppManager: ObservableObject, @unchecked Sendable
+                     }
+                 }
+                 
++                Self.linkSideloadedApps(in: managedObjectContext)
++                
+                 do {
+                     if managedObjectContext.hasChanges {
+                         try managedObjectContext.save()
 diff --git a/SideStore/AppConstants.swift b/SideStore/AppConstants.swift
 index de03a9c..30543ce 100644
 --- a/SideStore/AppConstants.swift
