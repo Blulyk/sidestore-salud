@@ -1,0 +1,65 @@
+diff --git a/AltStore/Core/Extensions/UserDefaults+AltStore.swift b/AltStore/Core/Extensions/UserDefaults+AltStore.swift
+index 9c7201e..421b345 100644
+--- a/AltStore/Core/Extensions/UserDefaults+AltStore.swift
++++ b/AltStore/Core/Extensions/UserDefaults+AltStore.swift
+@@ -552,7 +552,7 @@ public extension UserDefaults
+             #keyPath(UserDefaults.menuAnisetteURL): AppConstants.Anisette.Servers.defaultServerURL,
+             #keyPath(UserDefaults.isAnisetteOfflineMode): false,
+             #keyPath(UserDefaults.disableAnisetteRotation): false,
+-            #keyPath(UserDefaults.useOnDeviceAnisette): true,
++            #keyPath(UserDefaults.useOnDeviceAnisette): false,
+             #keyPath(UserDefaults.useLocalVPN): true,
+             #keyPath(UserDefaults.acceptIPv6ConnectionConfig): false,
+             #keyPath(UserDefaults.isAutoRetryRemotePairingPortEnabled): true,
+diff --git a/SideStore/AppConstants.swift b/SideStore/AppConstants.swift
+index de03a9c..7f3e65d 100644
+--- a/SideStore/AppConstants.swift
++++ b/SideStore/AppConstants.swift
+@@ -64,13 +64,13 @@ public enum AppConstants {
+     public enum Anisette {
+         public static let hiddenBaseDirectoryName     = ".anisette"
+         public static let appSupportSubdirectory      = "SideStore"
+-        public static let defaultDeviceSerialNumber   = "0"
++        public static let defaultDeviceSerialNumber   = "C02000000000"
+         public static let defaultODAMetadataURL       = URL(string: "https://zzz.haus/oda.json")!
+         public static var defaultODAMetadataURLString: String { defaultODAMetadataURL.absoluteString }
+ 
+         // Proxied from upstream SideSign
+-        public static let defaultClientInfo           = Constants.Anisette.defaultClientInfo
+-        public static let defaultUserAgent            = Constants.Anisette.defaultUserAgent
++        public static let defaultClientInfo           = "<MacBookPro17,1> <Mac OS X;27.2.1;26B131> <com.apple.AuthKit/1 (com.apple.akd/1.0)>"
++        public static let defaultUserAgent            = "akd/1.0 CFNetwork/3896.200.61 Darwin/27.2.0"
+ 
+         public enum URLs {
+             public static let grandSlamLookup = Constants.Anisette.URLs.grandSlamLookup
+@@ -95,7 +95,7 @@ public enum AppConstants {
+         }
+ 
+         public enum Servers {
+-            public static let defaultSource        = "https://servers.sidestore.io/servers.json"
++            public static let defaultSource        = "https://raw.githubusercontent.com/Blulyk/sidestore-salud/main/anisette.json"
+             public static let defaultServerURL     = "https://ani.sidestore.io"
+             public static let connectivityCheckURL = URL(string: "https://www.apple.com/library/test/success.html")!
+         }
+diff --git a/SideStore/Core/Anisette/AnisetteConfigManager.swift b/SideStore/Core/Anisette/AnisetteConfigManager.swift
+index 7a82703..d8cbec0 100644
+--- a/SideStore/Core/Anisette/AnisetteConfigManager.swift
++++ b/SideStore/Core/Anisette/AnisetteConfigManager.swift
+@@ -185,13 +185,15 @@ public actor AnisetteConfigManager {
+             if let customDev = config.customDeviceID, !customDev.isEmpty { $0.deviceID = customDev }
+             if let loc = config.customLocale, !loc.isEmpty { $0.locale = loc }
+             if let tz = config.customTimeZone, !tz.isEmpty { $0.timeZone = tz }
+-            if let serial = config.customSerialNumber, !serial.isEmpty { $0.serialNumber = serial }
++            // Apple rejects the sign-in (-29004) when the identity was provisioned with a
++            // different serial number than the one sent afterwards.
++            if let serial = config.customSerialNumber, !serial.isEmpty { $0.serialNumber = serial } else { $0.serialNumber = AppConstants.Anisette.defaultDeviceSerialNumber }
+             if let routing = config.customRoutingInfo, !routing.isEmpty { $0.routingInfo = routing }
+         }
+     }
+ 
+     public func resolvedXcodeVersion() async -> String {
+-        return loadConfig().customXcodeVersion ?? "26.0 (26A242)"
++        return loadConfig().customXcodeVersion ?? "27.0 (27A5218g)"
+     }
+     
+     public func saveConfig(_ config: AnisetteConfig) {

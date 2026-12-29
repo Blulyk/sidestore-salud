@@ -80,6 +80,7 @@ jobs:
           put src/Dependencies/minimuxer minimuxer
           put src app
           put src login
+          put src anisette
           put src remote
           put src source
           mkdir t && cp src/Dependencies/SideSign/Sources/Models/{Feature,Entitlement,AppID}.swift mine/check/main.swift t/

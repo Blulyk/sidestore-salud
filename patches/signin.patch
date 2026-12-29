@@ -198,3 +198,21 @@ index e4ae152..52ac458 100644
          }
      }
  
+diff --git a/Sources/Anisette/RemoteAnisetteDataProvider.swift b/Sources/Anisette/RemoteAnisetteDataProvider.swift
+index 26c596a..cdf8312 100644
+--- a/Sources/Anisette/RemoteAnisetteDataProvider.swift
++++ b/Sources/Anisette/RemoteAnisetteDataProvider.swift
+@@ -75,8 +75,11 @@ public struct RemoteAnisetteDataProvider: AnisetteDataProvider, Sendable {
+                 postReq.httpBody = try JSONSerialization.data(withJSONObject: payload)
+ 
+                 if let (data, response) = try? await URLSession.shared.data(for: postReq),
+-                   let httpResp = response as? HTTPURLResponse, httpResp.isSuccess,
+-                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: String] {
++                   let httpResp = response as? HTTPURLResponse,
++                   let json = try? JSONSerialization.jsonObject(with: data) as? [String: String],
++                   httpResp.isSuccess || json["result"] == "GetHeadersError" {
++                    // Some servers answer GetHeadersError with HTTP 400. Falling through to the
++                    // v1 root would mix the server's shared machine with this device's identifier.
+                     if let result = json["result"], result == "GetHeadersError" {
+                         let msg = json["message"] ?? "GetHeadersError"
+                         throw AnisetteError.badServerResponse(statusCode: -1, payload: msg)
