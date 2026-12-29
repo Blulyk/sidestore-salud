@@ -16,6 +16,15 @@
       "tintColor": "#A405FA",
       "versions": [
         {
+          "version": "0.7.110",
+          "date": "2026-12-29T11:25:48Z",
+          "localizedDescription": "SideStore 0a83c781 con Salud, Tailscale y arreglos de inicio de sesión.",
+          "downloadURL": "https://github.com/Blulyk/sidestore-salud/releases/download/v0.7.110/SideStore.ipa",
+          "size": 30753679,
+          "sha256": "58f73bf780b2c223d3c2deb7193a8ae1d9516a07568b594bc072c844f774dfe3",
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "0.7.103",
           "date": "2026-12-23T03:34:57Z",
           "localizedDescription": "SideStore 452e5f97 con Salud, Tailscale y arreglos de inicio de sesión.",
