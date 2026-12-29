@@ -76,6 +76,7 @@ jobs:
             else echo "::error::$2.patch no longer fits this SideStore version"; exit 1; fi
           }
           put src/Dependencies/SideSign healthkit
+          put src/Dependencies/SideSign signin
           put src/Dependencies/minimuxer minimuxer
           put src app
           put src login
